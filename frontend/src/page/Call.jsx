@@ -1,3 +1,4 @@
+
 import React, { useEffect, useRef, useState } from "react";
 import { getSocket } from "../util/socketAction";
 import { Button } from "flowbite-react";
@@ -9,6 +10,14 @@ import { FcEndCall } from "react-icons/fc";
 import { setCalling } from "../redux/user/userSlice";
 import { MdOutlineFlipCameraIos } from "react-icons/md";
 import toast from "react-hot-toast";
+
+const ICE_SERVERS = [
+  { urls: "stun:stun.l.google.com:19302" },
+  { urls: "stun:stun1.l.google.com:19302" },
+  { urls: "stun:stun2.l.google.com:19302" },
+  { urls: "stun:stun3.l.google.com:19302" },
+  { urls: "stun:stun4.l.google.com:19302" },
+];
 
 export default function Call() {
   const [mute, setMute] = useState(false);
@@ -27,6 +36,8 @@ export default function Call() {
   const pendingRemoteCandidates = useRef([]);
   const mounted = useRef(false);
   const callEnded = useRef(false);
+  const startPromise = useRef(null);
+  const candidateQueue = useRef(Promise.resolve());
 
   const location = useLocation();
   const { id1, isCaller } = location.state || {};
@@ -36,31 +47,22 @@ export default function Call() {
   const dispatch = useDispatch();
 
   // --------------------------------------------------
-  // 1. Validate call information
-  // --------------------------------------------------
-
-  useEffect(() => {
-    if (!id1 || !socket) {
-      navigate("/chat", { replace: true });
-    }
-  }, [id1, socket, navigate]);
-
-  // --------------------------------------------------
-  // 2. Process queued ICE candidates
+  // 1. Process queued ICE candidates sequentially
   // --------------------------------------------------
 
   const processPendingCandidates = async () => {
     const peer = pc.current;
 
-    if (!peer || !peer.remoteDescription) return;
+    if (!peer?.remoteDescription) return;
 
-    const candidates = [...pendingRemoteCandidates.current];
-    pendingRemoteCandidates.current = [];
+    while (
+      pendingRemoteCandidates.current.length > 0 &&
+      peer === pc.current
+    ) {
+      const candidate = pendingRemoteCandidates.current.shift();
 
-    for (const candidate of candidates) {
       try {
         await peer.addIceCandidate(new RTCIceCandidate(candidate));
-
         console.log("Pending ICE candidate added");
       } catch (error) {
         console.error("Pending ICE candidate error:", error);
@@ -69,7 +71,7 @@ export default function Call() {
   };
 
   // --------------------------------------------------
-  // 3. Process received WebRTC offer
+  // 2. Process incoming offer
   // --------------------------------------------------
 
   const processOffer = async (offerData) => {
@@ -83,14 +85,14 @@ export default function Call() {
 
       if (peer.signalingState !== "stable") {
         console.warn(
-          "Cannot process offer. Current signaling state:",
-          peer.signalingState,
+          "Cannot process offer. Signaling state:",
+          peer.signalingState
         );
         return;
       }
 
       await peer.setRemoteDescription(
-        new RTCSessionDescription(offerData.offer),
+        new RTCSessionDescription(offerData.offer)
       );
 
       console.log("Remote offer successfully applied");
@@ -114,7 +116,7 @@ export default function Call() {
   };
 
   // --------------------------------------------------
-  // 4. Handle incoming offer
+  // 3. Handle incoming offer
   // --------------------------------------------------
 
   const handleOffer = async (offerData) => {
@@ -122,7 +124,6 @@ export default function Call() {
 
     if (!pc.current) {
       console.log("Peer connection not ready. Saving offer.");
-
       pendingOffer.current = offerData;
       return;
     }
@@ -131,7 +132,7 @@ export default function Call() {
   };
 
   // --------------------------------------------------
-  // 5. Handle incoming answer
+  // 4. Handle incoming answer
   // --------------------------------------------------
 
   const handleAnswer = async (data) => {
@@ -146,12 +147,14 @@ export default function Call() {
       if (peer.signalingState !== "have-local-offer") {
         console.warn(
           "Unexpected answer. Signaling state:",
-          peer.signalingState,
+          peer.signalingState
         );
         return;
       }
 
-      await peer.setRemoteDescription(new RTCSessionDescription(data.answer));
+      await peer.setRemoteDescription(
+        new RTCSessionDescription(data.answer)
+      );
 
       await processPendingCandidates();
 
@@ -162,48 +165,42 @@ export default function Call() {
   };
 
   // --------------------------------------------------
-  // 6. Handle incoming ICE candidate
+  // 5. Handle incoming ICE candidates
   // --------------------------------------------------
 
-  const handleRemoteIce = async (data) => {
+  const handleRemoteIce = (data) => {
     if (!data?.candidate) return;
 
     const peer = pc.current;
 
     if (!peer || !peer.remoteDescription) {
       pendingRemoteCandidates.current.push(data.candidate);
-
       console.log("ICE candidate stored for later");
-
       return;
     }
 
-    try {
-      await peer.addIceCandidate(new RTCIceCandidate(data.candidate));
+    candidateQueue.current = candidateQueue.current
+      .then(async () => {
+        if (peer !== pc.current) return;
 
-      console.log("Remote ICE candidate added");
-    } catch (error) {
-      console.error("Error adding remote ICE candidate:", error);
-    }
+        await peer.addIceCandidate(
+          new RTCIceCandidate(data.candidate)
+        );
+
+        console.log("Remote ICE candidate added");
+      })
+      .catch((error) => {
+        console.error("Error adding remote ICE candidate:", error);
+      });
   };
 
   // --------------------------------------------------
-  // 7. Handle errors from caller
-  // --------------------------------------------------
-
-  const handleCallerError = (data) => {
-    toast.error(data.error || "Call could not be started.");
-
-    cleanupCall();
-
-    navigate("/chat", { replace: true });
-  };
-
-  // --------------------------------------------------
-  // 8. Cleanup call
+  // 6. Cleanup call
   // --------------------------------------------------
 
   const cleanupCall = () => {
+    if (callEnded.current) return;
+
     callEnded.current = true;
 
     if (localStream.current) {
@@ -217,6 +214,8 @@ export default function Call() {
     if (pc.current) {
       pc.current.ontrack = null;
       pc.current.onicecandidate = null;
+      pc.current.onconnectionstatechange = null;
+      pc.current.oniceconnectionstatechange = null;
       pc.current.close();
       pc.current = null;
     }
@@ -236,265 +235,270 @@ export default function Call() {
   };
 
   // --------------------------------------------------
-  // 9. Handle call end from other user
+  // 7. Handle call errors and remote call ending
   // --------------------------------------------------
+
+  const handleCallerError = (data) => {
+    toast.error(data?.error || "Call could not be started.");
+    cleanupCall();
+    navigate("/chat", { replace: true });
+  };
 
   const handleCallEnd = () => {
     cleanupCall();
-
     toast("Call ended");
-
     navigate("/chat", { replace: true });
   };
 
   // --------------------------------------------------
-  // 10. Start camera and microphone
+  // 8. Start camera, microphone and peer connection
   // --------------------------------------------------
 
   const startStream = async () => {
-    try {
-      console.log("Requesting camera and microphone...");
+    if (startPromise.current) return startPromise.current;
 
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-        video: {
-          facingMode: camera ? "environment" : "user",
-        },
-      });
+    startPromise.current = (async () => {
+      try {
+        console.log("Requesting camera and microphone...");
 
-      if (!mounted.current || callEnded.current) {
-        stream.getTracks().forEach((track) => track.stop());
-        return;
-      }
-
-      localStream.current = stream;
-
-      if (userVideo.current) {
-        userVideo.current.srcObject = stream;
-
-        userVideo.current.play().catch((error) => {
-          console.error("Local playback error:", error);
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+          video: {
+            facingMode: camera ? "environment" : "user",
+          },
         });
-      }
 
-      stream.getAudioTracks().forEach((track) => {
-        track.enabled = true;
-      });
-
-      if (!stream.getAudioTracks().length) {
-        toast.error("Microphone not detected.");
-      }
-
-      // Detect cameras
-
-      const devices = await navigator.mediaDevices.enumerateDevices();
-
-      const videoDevices = devices.filter(
-        (device) => device.kind === "videoinput",
-      );
-
-      const hasBackCamera = videoDevices.some((device) => {
-        const label = device.label.toLowerCase();
-
-        return label.includes("back") || label.includes("environment");
-      });
-
-      if (mounted.current) {
-        setBackCamera(hasBackCamera);
-      }
-
-      // Create peer connection
-
-      const peerConnection = new RTCPeerConnection({
-        iceServers: [
-          {
-            urls: "stun:stun.l.google.com:19302",
-          },
-          {
-            urls: "stun:stun1.l.google.com:19302",
-          },
-          {
-            urls: "stun:stun2.l.google.com:19302",
-          },
-        ],
-      });
-
-      pc.current = peerConnection;
-
-      // Add local media tracks
-
-      stream.getTracks().forEach((track) => {
-        peerConnection.addTrack(track, stream);
-      });
-
-      console.log("Peer connection initialized successfully");
-
-      // ICE candidate generation
-
-      peerConnection.onicecandidate = (event) => {
-        if (event.candidate) {
-          console.log("LOCAL ICE CANDIDATE:", {
-            type: event.candidate.type,
-            protocol: event.candidate.protocol,
-            address: event.candidate.address,
-            port: event.candidate.port,
-          });
-
-          socket.emit("ice-candidate", {
-            candidate: event.candidate.toJSON(),
-            id: id1,
-          });
-        } else {
-          console.log("ICE candidate gathering completed");
+        if (!mounted.current || callEnded.current) {
+          stream.getTracks().forEach((track) => track.stop());
+          return;
         }
-      };
 
-      // Remote media
+        localStream.current = stream;
 
-      peerConnection.ontrack = (event) => {
-        console.log("REMOTE TRACK RECEIVED:", event.track.kind);
+        if (userVideo.current) {
+          userVideo.current.srcObject = stream;
 
-        let remoteStream = event.streams[0];
+          userVideo.current.play().catch((error) => {
+            console.error("Local playback error:", error);
+          });
+        }
 
-        if (!remoteStream) {
-          if (!remoteVideo.current.srcObject) {
-            remoteVideo.current.srcObject = new MediaStream();
+        stream.getAudioTracks().forEach((track) => {
+          track.enabled = true;
+        });
+
+        // Detect available cameras
+        const devices = await navigator.mediaDevices.enumerateDevices();
+
+        const videoDevices = devices.filter(
+          (device) => device.kind === "videoinput"
+        );
+
+        const hasMultipleCameras = videoDevices.length > 1;
+
+        if (mounted.current) {
+          setBackCamera(hasMultipleCameras);
+        }
+
+        // Create peer connection using free Google STUN servers
+        const peerConnection = new RTCPeerConnection({
+          iceServers: ICE_SERVERS,
+          iceCandidatePoolSize: 10,
+        });
+
+        pc.current = peerConnection;
+
+        // Add local media
+        stream.getTracks().forEach((track) => {
+          peerConnection.addTrack(track, stream);
+        });
+
+        console.log("Peer connection initialized successfully");
+
+        // Local ICE candidates
+        peerConnection.onicecandidate = (event) => {
+          if (event.candidate) {
+            console.log("LOCAL ICE CANDIDATE:", {
+              type: event.candidate.type,
+              protocol: event.candidate.protocol,
+              address: event.candidate.address,
+              port: event.candidate.port,
+            });
+
+            socket.emit("ice-candidate", {
+              candidate: event.candidate.toJSON(),
+              id: id1,
+            });
+          } else {
+            console.log("ICE candidate gathering completed");
+          }
+        };
+
+        // Remote audio and video
+        peerConnection.ontrack = async (event) => {
+          console.log("REMOTE TRACK RECEIVED:", event.track.kind);
+
+          if (!remoteVideo.current) return;
+
+          let remoteStream = event.streams?.[0];
+
+          if (!remoteStream) {
+            remoteStream = remoteVideo.current.srcObject;
+
+            if (!remoteStream) {
+              remoteStream = new MediaStream();
+              remoteVideo.current.srcObject = remoteStream;
+            }
+
+            if (
+              !remoteStream
+                .getTracks()
+                .some((track) => track.id === event.track.id)
+            ) {
+              remoteStream.addTrack(event.track);
+            }
           }
 
-          remoteStream = remoteVideo.current.srcObject;
-
-          if (
-            !remoteStream
-              .getTracks()
-              .some((track) => track.id === event.track.id)
-          ) {
-            remoteStream.addTrack(event.track);
+          if (remoteVideo.current.srcObject !== remoteStream) {
+            remoteVideo.current.srcObject = remoteStream;
           }
-        }
 
-        if (
-          remoteVideo.current &&
-          remoteVideo.current.srcObject !== remoteStream
-        ) {
-          remoteVideo.current.srcObject = remoteStream;
-        }
-
-        if (remoteVideo.current) {
-          remoteVideo.current.play().catch((error) => {
+          try {
+            await remoteVideo.current.play();
+          } catch (error) {
             if (error.name !== "AbortError") {
               console.error("Remote playback error:", error);
             }
+          }
+        };
+
+        // ICE connection state
+        peerConnection.oniceconnectionstatechange = () => {
+          console.log(
+            "ICE connection state:",
+            peerConnection.iceConnectionState
+          );
+        };
+
+        // Overall connection state
+        peerConnection.onconnectionstatechange = async () => {
+          console.log(
+            "WebRTC connection state:",
+            peerConnection.connectionState
+          );
+
+          if (
+            peerConnection.connectionState === "failed" &&
+            peerConnection === pc.current
+          ) {
+            console.error("WebRTC connection failed");
+
+            const stats = await peerConnection.getStats();
+
+            stats.forEach((report) => {
+              if (
+                report.type === "candidate-pair" &&
+                (report.selected || report.nominated)
+              ) {
+                console.log("SELECTED CANDIDATE PAIR:", report);
+              }
+
+              if (report.type === "local-candidate") {
+                console.log("LOCAL CANDIDATE:", report);
+              }
+
+              if (report.type === "remote-candidate") {
+                console.log("REMOTE CANDIDATE:", report);
+              }
+            });
+          }
+        };
+
+        peerConnection.onicegatheringstatechange = () => {
+          console.log(
+            "ICE gathering state:",
+            peerConnection.iceGatheringState
+          );
+        };
+
+        peerConnection.onicecandidateerror = (event) => {
+          console.error("ICE candidate error:", {
+            url: event.url,
+            errorCode: event.errorCode,
+            errorText: event.errorText,
           });
-        }
-      };
+        };
 
-      // Connection diagnostics
+        peerConnection.onsignalingstatechange = () => {
+          console.log(
+            "Signaling state:",
+            peerConnection.signalingState
+          );
+        };
 
-      peerConnection.oniceconnectionstatechange = () => {
-        console.log("ICE connection state:", peerConnection.iceConnectionState);
-      };
+        // Caller creates offer
+        if (isCaller) {
+          console.log("Creating WebRTC offer...");
 
-      peerConnection.onconnectionstatechange = async () => {
-        console.log("WebRTC connection state:", peerConnection.connectionState);
+          const offer = await peerConnection.createOffer();
 
-        if (peerConnection.connectionState === "failed") {
-          console.error("WebRTC connection failed");
+          await peerConnection.setLocalDescription(offer);
 
-          const stats = await peerConnection.getStats();
-
-          stats.forEach((report) => {
-            if (report.type === "candidate-pair") {
-              console.log("CANDIDATE PAIR:", report);
-            }
-
-            if (report.type === "local-candidate") {
-              console.log("LOCAL CANDIDATE:", report);
-            }
-
-            if (report.type === "remote-candidate") {
-              console.log("REMOTE CANDIDATE:", report);
-            }
+          socket.emit("offer", {
+            to: id1,
+            offer: peerConnection.localDescription,
+            callerId: user?.currentUser?._id,
           });
+
+          console.log("Offer sent successfully");
         }
-      };
 
-      peerConnection.onicegatheringstatechange = () => {
-        console.log("ICE gathering state:", peerConnection.iceGatheringState);
-      };
+        // Receiver handles early offer
+        if (!isCaller && pendingOffer.current) {
+          const savedOffer = pendingOffer.current;
+          pendingOffer.current = null;
 
-      peerConnection.onicecandidateerror = (event) => {
-        console.error("ICE candidate error:", {
-          url: event.url,
-          errorCode: event.errorCode,
-          errorText: event.errorText,
-        });
-      };
+          console.log("Processing previously received offer");
 
-      peerConnection.onsignalingstatechange = () => {
-        console.log("Signaling state:", peerConnection.signalingState);
-      };
+          await processOffer(savedOffer);
+        }
 
-      // Caller creates offer
+        await processPendingCandidates();
+      } catch (error) {
+        console.error("Error starting video call:", error);
 
-      if (isCaller) {
-        console.log("Creating WebRTC offer...");
+        if (!mounted.current || callEnded.current) return;
 
-        const offer = await peerConnection.createOffer();
+        toast.error(
+          `Failed to access camera/microphone: ${error.message}`
+        );
 
-        await peerConnection.setLocalDescription(offer);
-
-        socket.emit("offer", {
+        socket.emit(isCaller ? "error-caller" : "error-reciever", {
           to: id1,
-          offer: peerConnection.localDescription,
-          callerId: user?.currentUser?._id,
+          error: "Failed to access camera/microphone",
         });
 
-        console.log("Offer sent successfully");
+        cleanupCall();
+        navigate("/chat", { replace: true });
       }
+    })();
 
-      // Receiver processes an offer that arrived early
-
-      if (!isCaller && pendingOffer.current) {
-        const savedOffer = pendingOffer.current;
-
-        pendingOffer.current = null;
-
-        console.log("Processing previously received offer");
-
-        await processOffer(savedOffer);
-      }
-
-      // Process queued ICE candidates
-
-      await processPendingCandidates();
-    } catch (error) {
-      console.error("Error starting video call:", error);
-
-      if (!mounted.current || callEnded.current) return;
-
-      toast.error(`Failed to access camera/microphone: ${error.message}`);
-
-      socket.emit(isCaller ? "error-caller" : "error-reciever", {
-        to: id1,
-        error: "Failed to access camera/microphone",
-      });
-
-      cleanupCall();
-
-      navigate("/chat", { replace: true });
-    }
+    return startPromise.current;
   };
 
   // --------------------------------------------------
-  // 11. Register socket listeners BEFORE starting stream
+  // 9. Register socket listeners before starting stream
   // --------------------------------------------------
 
   useEffect(() => {
-    if (!socket || !id1) return;
+    if (!socket || !id1) {
+      navigate("/chat", { replace: true });
+      return;
+    }
 
     mounted.current = true;
     callEnded.current = false;
@@ -505,7 +509,6 @@ export default function Call() {
     socket.on("end-call", handleCallEnd);
     socket.on("error-caller", handleCallerError);
 
-    // Start stream only after listeners are registered
     startStream();
 
     return () => {
@@ -520,6 +523,8 @@ export default function Call() {
       }
 
       if (pc.current) {
+        pc.current.ontrack = null;
+        pc.current.onicecandidate = null;
         pc.current.close();
         pc.current = null;
       }
@@ -541,7 +546,7 @@ export default function Call() {
   }, []);
 
   // --------------------------------------------------
-  // 12. Mute microphone
+  // 10. Mute microphone
   // --------------------------------------------------
 
   const handleMute = () => {
@@ -554,17 +559,17 @@ export default function Call() {
       return;
     }
 
-    const enabled = mute;
+    const nextMute = !mute;
 
     audioTracks.forEach((track) => {
-      track.enabled = enabled;
+      track.enabled = !nextMute;
     });
 
-    setMute(!mute);
+    setMute(nextMute);
   };
 
   // --------------------------------------------------
-  // 13. Toggle video
+  // 11. Toggle video
   // --------------------------------------------------
 
   const handleVideo = () => {
@@ -577,79 +582,107 @@ export default function Call() {
       return;
     }
 
-    const enabled = !video;
+    const nextVideo = !video;
 
     videoTracks.forEach((track) => {
-      track.enabled = enabled;
+      track.enabled = nextVideo;
     });
 
-    setVideo(enabled);
+    setVideo(nextVideo);
   };
 
   // --------------------------------------------------
-  // 14. Switch camera
+  // 12. Switch camera
   // --------------------------------------------------
 
   const flipCamera = async () => {
-    if (!backCamera || !pc.current || !localStream.current) return;
+    if (!localStream.current || !pc.current) return;
+
+    const oldStream = localStream.current;
+    const oldVideoTrack = oldStream.getVideoTracks()[0];
+
+    if (!oldVideoTrack) return;
 
     const nextCamera = !camera;
+    let newStream = null;
 
     try {
-      const newStream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-        video: {
-          facingMode: nextCamera ? "environment" : "user",
-        },
-      });
+      // Keep the existing microphone active.
+      oldVideoTrack.stop();
+      oldStream.removeTrack(oldVideoTrack);
+
+      try {
+        newStream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: {
+            facingMode: {
+              exact: nextCamera ? "environment" : "user",
+            },
+            width: { ideal: 640 },
+            height: { ideal: 480 },
+          },
+        });
+      } catch (firstError) {
+        console.warn(
+          "Exact camera selection failed; trying ideal facing mode:",
+          firstError
+        );
+
+        newStream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: {
+            facingMode: {
+              ideal: nextCamera ? "environment" : "user",
+            },
+          },
+        });
+      }
 
       const newVideoTrack = newStream.getVideoTracks()[0];
 
-      const newAudioTrack = newStream.getAudioTracks()[0];
+      if (!newVideoTrack) {
+        throw new Error("New camera track was not available.");
+      }
+
+      newVideoTrack.enabled = video;
 
       const videoSender = pc.current
         .getSenders()
         .find((sender) => sender.track?.kind === "video");
 
-      const audioSender = pc.current
-        .getSenders()
-        .find((sender) => sender.track?.kind === "audio");
-
-      if (videoSender && newVideoTrack) {
-        await videoSender.replaceTrack(newVideoTrack);
+      if (!videoSender) {
+        throw new Error("Video sender was not found.");
       }
 
-      if (audioSender && newAudioTrack) {
-        await audioSender.replaceTrack(newAudioTrack);
-      }
+      await videoSender.replaceTrack(newVideoTrack);
 
-      const oldStream = localStream.current;
-
-      localStream.current = newStream;
+      oldStream.addTrack(newVideoTrack);
+      localStream.current = oldStream;
 
       if (userVideo.current) {
-        userVideo.current.srcObject = newStream;
+        userVideo.current.srcObject = oldStream;
 
-        newStream.getVideoTracks()[0].enabled = video;
-        newStream.getAudioTracks()[0].enabled = !mute;
+        userVideo.current.play().catch((error) => {
+          console.error("Local camera playback error:", error);
+        });
       }
 
-      oldStream.getTracks().forEach((track) => track.stop());
-
       setCamera(nextCamera);
+
+      console.log("Camera switched successfully");
     } catch (error) {
       console.error("Camera switching error:", error);
+
+      if (newStream) {
+        newStream.getTracks().forEach((track) => track.stop());
+      }
 
       toast.error(`Failed to switch camera: ${error.message}`);
     }
   };
 
   // --------------------------------------------------
-  // 15. End call
+  // 13. End call
   // --------------------------------------------------
 
   const handleEndCall = () => {
@@ -665,7 +698,7 @@ export default function Call() {
   };
 
   // --------------------------------------------------
-  // 16. UI
+  // 14. UI
   // --------------------------------------------------
 
   return (

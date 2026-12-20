@@ -50,6 +50,8 @@ io.on("connection", (socket) => {
   // ---------------------------------------
 
   socket.on("join-group", (groupId) => {
+    if (!groupId) return;
+
     socket.join(groupId);
 
     const members = groups.get(groupId) || [];
@@ -62,6 +64,8 @@ io.on("connection", (socket) => {
   });
 
   socket.on("leave-group", (groupId) => {
+    if (!groupId) return;
+
     socket.leave(groupId);
 
     const members = groups.get(groupId);
@@ -82,6 +86,8 @@ io.on("connection", (socket) => {
   // ---------------------------------------
 
   socket.on("incoming-call", (data) => {
+    if (!data?.id) return;
+
     const receiverSocketId = userSocketMap[data.id];
 
     if (receiverSocketId) {
@@ -95,6 +101,8 @@ io.on("connection", (socket) => {
   });
 
   socket.on("already-on-call", (data) => {
+    if (!data?.from) return;
+
     const receiverSocketId = userSocketMap[data.from];
 
     if (receiverSocketId) {
@@ -102,7 +110,9 @@ io.on("connection", (socket) => {
     }
   });
 
-  socket.on("accept-click", ({ id1, id }) => {
+  socket.on("accept-click", ({ id1, id } = {}) => {
+    if (!id1) return;
+
     const receiverSocketId = userSocketMap[id1];
 
     if (receiverSocketId) {
@@ -113,7 +123,9 @@ io.on("connection", (socket) => {
     }
   });
 
-  socket.on("decline-click", ({ id1 }) => {
+  socket.on("decline-click", ({ id1 } = {}) => {
+    if (!id1) return;
+
     const receiverSocketId = userSocketMap[id1];
 
     if (receiverSocketId) {
@@ -128,6 +140,11 @@ io.on("connection", (socket) => {
   // ---------------------------------------
 
   socket.on("offer", (data) => {
+    if (!data?.to || !data?.offer || !data?.callerId) {
+      console.log("Invalid WebRTC offer:", socket.id);
+      return;
+    }
+
     const receiverSocketId = userSocketMap[data.to];
 
     console.log("WEBRTC OFFER:", {
@@ -141,8 +158,10 @@ io.on("connection", (socket) => {
         from: data.callerId,
         offer: data.offer,
       });
+
+      console.log("OFFER FORWARDED SUCCESSFULLY");
     } else {
-      console.log("Offer receiver is not connected");
+      console.log("Offer receiver is not connected:", data.to);
     }
   });
 
@@ -151,6 +170,11 @@ io.on("connection", (socket) => {
   // ---------------------------------------
 
   socket.on("answer", (data) => {
+    if (!data?.to || !data?.answer || !data?.id) {
+      console.log("Invalid WebRTC answer:", socket.id);
+      return;
+    }
+
     const callerSocketId = userSocketMap[data.to];
 
     console.log("WEBRTC ANSWER:", {
@@ -164,8 +188,10 @@ io.on("connection", (socket) => {
         from: data.id,
         answer: data.answer,
       });
+
+      console.log("ANSWER FORWARDED SUCCESSFULLY");
     } else {
-      console.log("Answer caller is not connected");
+      console.log("Answer caller is not connected:", data.to);
     }
   });
 
@@ -174,13 +200,18 @@ io.on("connection", (socket) => {
   // ---------------------------------------
 
   socket.on("ice-candidate", (data) => {
+    if (!data?.id || !data?.candidate) {
+      console.log("Invalid ICE candidate received");
+      return;
+    }
+
     const targetSocketId = userSocketMap[data.id];
 
     console.log("ICE RECEIVED:", {
       sender: userId,
       receiver: data.id,
       targetSocketId,
-      candidate: data.candidate?.candidate,
+      candidate: data.candidate.candidate,
     });
 
     if (!targetSocketId) {
@@ -200,6 +231,8 @@ io.on("connection", (socket) => {
   // ---------------------------------------
 
   socket.on("error-caller", (data) => {
+    if (!data?.to) return;
+
     const targetSocketId = userSocketMap[data.to];
 
     if (targetSocketId) {
@@ -210,6 +243,8 @@ io.on("connection", (socket) => {
   });
 
   socket.on("error-reciever", (data) => {
+    if (!data?.to) return;
+
     const targetSocketId = userSocketMap[data.to];
 
     if (targetSocketId) {
@@ -224,6 +259,8 @@ io.on("connection", (socket) => {
   // ---------------------------------------
 
   socket.on("delete-message", (data) => {
+    if (!data?.id) return;
+
     const targetSocketId = userSocketMap[data.id];
 
     if (targetSocketId) {
@@ -238,6 +275,8 @@ io.on("connection", (socket) => {
   // ---------------------------------------
 
   socket.on("end-call", (data) => {
+    if (!data?.to) return;
+
     const receiverSocketId = userSocketMap[data.to];
 
     if (receiverSocketId) {
@@ -246,6 +285,8 @@ io.on("connection", (socket) => {
   });
 
   socket.on("end-call-by-caller", (data) => {
+    if (!data?.to) return;
+
     const receiverSocketId = userSocketMap[data.to];
 
     if (receiverSocketId) {
@@ -260,6 +301,7 @@ io.on("connection", (socket) => {
   socket.on("disconnect", (reason) => {
     console.log("User disconnected:", userId, reason);
 
+    // Avoid deleting a newer connection for the same user
     if (userSocketMap[userId] === socket.id) {
       delete userSocketMap[userId];
     }
