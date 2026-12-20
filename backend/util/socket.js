@@ -8,8 +8,8 @@ dotenv.config();
 const app = express();
 const server = http.createServer(app);
 const allowedOrigins = [
-  'https://splitchat.vercel.app',
-  'http://localhost:5173' // for local testing
+  "https://splitchat.vercel.app",
+  "http://localhost:5173", // for local testing
 ];
 const io = new Server(server, {
   cors: {
@@ -45,7 +45,7 @@ io.on("connection", (socket) => {
     if (memberId) {
       groups.set(
         groupId,
-        memberId.filter((id) => id !== socket.id)
+        memberId.filter((id) => id !== socket.id),
       );
       if (memberId.size === 0) {
         groups.delete(groupId);
@@ -56,7 +56,12 @@ io.on("connection", (socket) => {
   socket.on("incoming-call", ({ id, from, name, profilePicture }) => {
     const receiverSocketId = userSocketMap[id];
     if (receiverSocketId) {
-      io.to(receiverSocketId).emit("incoming-call", { id, name, profilePicture, from });
+      io.to(receiverSocketId).emit("incoming-call", {
+        id,
+        name,
+        profilePicture,
+        from,
+      });
     }
   });
 
@@ -65,21 +70,21 @@ io.on("connection", (socket) => {
     if (receiverSocketId) {
       io.to(receiverSocketId).emit("already-on-call", data.username);
     }
-  })
+  });
 
   socket.on("accept-click", ({ id1, id }) => {
     const receiverSocketId = userSocketMap[id1];
     if (receiverSocketId) {
       io.to(receiverSocketId).emit("accept-click", { id1, id });
-    } 
-  })
+    }
+  });
 
   socket.on("decline-click", ({ id1 }) => {
     const receiverSocketId = userSocketMap[id1];
     if (receiverSocketId) {
       io.to(receiverSocketId).emit("decline-click", { id1 });
     }
-  })
+  });
 
   socket.on("offer", (data) => {
     console.log("offer ", data);
@@ -87,83 +92,95 @@ io.on("connection", (socket) => {
     if (receiverSocketId) {
       io.to(receiverSocketId).emit("offer", {
         from: data.callerId,
-        offer: data.offer
-      })
+        offer: data.offer,
+      });
     }
-  })
-
-  socket.on("answer", (data) => {
-    console.log("data ", data);
-    let callerSocketId = null
-    if (data.to == data.id) {
-      callerSocketId = userSocketMap[socket.id] 
-    }
-    else {
-      callerSocketId = userSocketMap[data.to];
-    }
-    if (callerSocketId) {
-      io.to(callerSocketId).emit("answer", {
-        from: data.to,
-        answer: data.answer
-      })
-    }
-  })
-
-  socket.on("ice-candidate", (data) => {
-    const targetSocketId = userSocketMap[data.id]
-    if (targetSocketId) {
-      io.to(targetSocketId).emit("ice-candidate", {
-        candidate: data.candidate
-      })
-    }
-  })
-
-  socket.on("error-caller", (data) => {
-    const targetSocketId = userSocketMap[data.to]
-    if (targetSocketId) {
-      io.to(targetSocketId).emit("error-caller", {
-        error: data.error
-      })
-    }
-  })
-
-  socket.on("delete-message", (data) => {
-    const targetSocketId = userSocketMap[data.id]
-    if (targetSocketId) {
-      io.to(targetSocketId).emit("delete-message", {
-        msgId: data.msgId
-      })
-    }
-  })
-
-  socket.on("error-reciever", (data) => {
-    const targetSocketId = userSocketMap[data.to]
-    if (targetSocketId) {
-      io.to(targetSocketId).emit("error-reciever", {
-        error: data.error
-      })
-    }
-  })
-
-  socket.on('end-call', (data) => {
-    const receiverSocketId = userSocketMap[data.to];
-    if (receiverSocketId) {
-      io.to(receiverSocketId).emit('end-call');
-    }
-  })
-
-  socket.on('end-call-by-caller', (data) => {
-    const receiverSocketId = userSocketMap[data.to];
-    if (receiverSocketId) {
-      io.to(receiverSocketId).emit('end-call-by-caller');
-    }
-  })
-
-  socket.on("disconnect", () => {
-    delete userSocketMap[userId];
-    io.emit("getOnlineUser", Object.keys(userSocketMap));
   });
 
+  // socket.on("answer", (data) => {
+  //   console.log("data ", data);
+  //   let callerSocketId = null;
+  //   if (data.to == data.id) {
+  //     callerSocketId = userSocketMap[socket.id];
+  //   } else {
+  //     callerSocketId = userSocketMap[data.to];
+  //   }
+  //   if (callerSocketId) {
+  //     io.to(callerSocketId).emit("answer", {
+  //       from: data.to,
+  //       answer: data.answer,
+  //     });
+  //   }
+  // });
+
+  socket.on("answer", (data) => {
+    const callerSocketId = userSocketMap[data.to];
+
+    if (callerSocketId) {
+      io.to(callerSocketId).emit("answer", {
+        from: data.id,
+        answer: data.answer,
+      });
+    }
+  });
+
+  socket.on("ice-candidate", (data) => {
+    const targetSocketId = userSocketMap[data.id];
+    if (targetSocketId) {
+      io.to(targetSocketId).emit("ice-candidate", {
+        candidate: data.candidate,
+      });
+    }
+  });
+
+  socket.on("error-caller", (data) => {
+    const targetSocketId = userSocketMap[data.to];
+    if (targetSocketId) {
+      io.to(targetSocketId).emit("error-caller", {
+        error: data.error,
+      });
+    }
+  });
+
+  socket.on("delete-message", (data) => {
+    const targetSocketId = userSocketMap[data.id];
+    if (targetSocketId) {
+      io.to(targetSocketId).emit("delete-message", {
+        msgId: data.msgId,
+      });
+    }
+  });
+
+  socket.on("error-reciever", (data) => {
+    const targetSocketId = userSocketMap[data.to];
+    if (targetSocketId) {
+      io.to(targetSocketId).emit("error-reciever", {
+        error: data.error,
+      });
+    }
+  });
+
+  socket.on("end-call", (data) => {
+    const receiverSocketId = userSocketMap[data.to];
+    if (receiverSocketId) {
+      io.to(receiverSocketId).emit("end-call");
+    }
+  });
+
+  socket.on("end-call-by-caller", (data) => {
+    const receiverSocketId = userSocketMap[data.to];
+    if (receiverSocketId) {
+      io.to(receiverSocketId).emit("end-call-by-caller");
+    }
+  });
+
+  socket.on("disconnect", () => {
+    if (userSocketMap[userId] === socket.id) {
+      delete userSocketMap[userId];
+    }
+
+    io.emit("getOnlineUser", Object.keys(userSocketMap));
+  });
 });
 
 const PORT = process.env.PORT || 3000;

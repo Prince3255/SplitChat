@@ -33,6 +33,22 @@ export default function Call() {
     }
   }, [id1, navigate]);
 
+  const processPendingCandidates = async () => {
+    if (!pc.current?.remoteDescription) return;
+
+    const pending = pc.current.pendingCandidates || [];
+
+    pc.current.pendingCandidates = [];
+
+    for (const item of pending) {
+      try {
+        await pc.current.addIceCandidate(new RTCIceCandidate(item.candidate));
+      } catch (error) {
+        console.error("Error adding pending ICE candidate:", error);
+      }
+    }
+  };
+
   const startStream = async () => {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -59,7 +75,7 @@ export default function Call() {
       const hasBackCamera = videoDevices.some(
         (device) =>
           device.label.toLowerCase().includes("back") ||
-          device.label.toLowerCase().includes("environment")
+          device.label.toLowerCase().includes("environment"),
       );
       setBackCamera(hasBackCamera);
 
@@ -78,9 +94,23 @@ export default function Call() {
         }
       };
 
-      pc.current.ontrack = (e) => {
-        if (e.streams && e.streams[0] && remoteVideo.current) {
-          remoteVideo.current.srcObject = e.streams[0];
+      // pc.current.ontrack = (e) => {
+      //   if (e.streams && e.streams[0] && remoteVideo.current) {
+      //     remoteVideo.current.srcObject = e.streams[0];
+      //   }
+      // };
+
+      pc.current.ontrack = async (event) => {
+        const remoteStream = event.streams[0];
+
+        if (remoteStream && remoteVideo.current) {
+          remoteVideo.current.srcObject = remoteStream;
+
+          try {
+            await remoteVideo.current.play();
+          } catch (error) {
+            console.warn("Remote video autoplay was blocked:", error);
+          }
         }
       };
 
@@ -171,7 +201,7 @@ export default function Call() {
             error.message.includes("video source")
           ) {
             console.warn(
-              "Requested facingMode not available, falling back to default camera."
+              "Requested facingMode not available, falling back to default camera.",
             );
             return navigator.mediaDevices.getUserMedia({
               audio: constraints.audio,
@@ -188,10 +218,10 @@ export default function Call() {
       const videoTrack = newStream.getVideoTracks()[0];
       const audioTrack = newStream.getAudioTracks()[0];
       const videoSender = senders.find(
-        (sender) => sender.track?.kind === "video"
+        (sender) => sender.track?.kind === "video",
       );
       const audioSender = senders.find(
-        (sender) => sender.track?.kind === "audio"
+        (sender) => sender.track?.kind === "audio",
       );
 
       if (videoSender && videoTrack) {
@@ -249,7 +279,7 @@ export default function Call() {
   const handleOffer = async (offer) => {
     try {
       await pc.current.setRemoteDescription(
-        new RTCSessionDescription(offer?.offer)
+        new RTCSessionDescription(offer?.offer),
       );
       if (pc.current?.pendingCandidates?.length) {
         for (const candidate of pc.current.pendingCandidates) {
@@ -273,8 +303,16 @@ export default function Call() {
     }
   };
 
-  const handleAnswer = (answer) => {
-    pc.current.setRemoteDescription(new RTCSessionDescription(answer?.answer));
+  const handleAnswer = async (answer) => {
+    try {
+      await pc.current.setRemoteDescription(
+        new RTCSessionDescription(answer.answer),
+      );
+
+      await processPendingCandidates();
+    } catch (error) {
+      console.error("Error handling answer:", error);
+    }
   };
 
   const handleRemoteIce = async (candidate) => {
@@ -320,61 +358,67 @@ export default function Call() {
   };
 
   return (
-    <div className="flex flex-col max-h-screen mb-2">
-      <div ref={videoGrid} className="flex-1 grid grid-cols-2 gap-4 p-4">
+    <div className="flex min-h-dvh flex-col bg-gray-950">
+      <div
+        ref={videoGrid}
+        className="grid flex-1 grid-cols-1 gap-3 p-3 md:grid-cols-2"
+      >
         <video
           muted
           autoPlay
           playsInline
-          className="w-full [height:calc(100vh-80px)] object-cover rounded-lg"
+          className="h-[38dvh] w-full rounded-xl bg-black object-cover md:h-[calc(100dvh-100px)]"
           ref={userVideo}
         />
+
         <video
           autoPlay
           playsInline
-          className="w-full [height:calc(100vh-80px)] object-cover rounded-lg"
+          className="h-[38dvh] w-full rounded-xl bg-black object-cover md:h-[calc(100dvh-100px)]"
           ref={remoteVideo}
         />
       </div>
-      <div className="p-4 bg-gray-800 flex justify-center gap-4">
-        <Button
-          className="p-3 rounded-full text-white"
-          size="sm"
-          onClick={handleEndCall}
-        >
-          <FcEndCall className="text-2xl" />
-        </Button>
-        <Button
-          className="p-3 bg-gray-600 rounded-full text-white"
-          size="sm"
-          onClick={handleVideo}
-        >
-          {video ? (
-            <CiVideoOn className="text-2xl" />
-          ) : (
-            <CiVideoOff className="text-2xl" />
-          )}
-        </Button>
-        {backCamera && (
+      <div className="flex justify-center gap-4 bg-gray-900 p-4">
+        <div className="p-4 bg-gray-800 flex justify-center gap-4">
+          <Button
+            className="p-3 rounded-full text-white"
+            size="sm"
+            onClick={handleEndCall}
+          >
+            <FcEndCall className="text-2xl" />
+          </Button>
           <Button
             className="p-3 bg-gray-600 rounded-full text-white"
             size="sm"
-            onClick={flipCamera}
+            onClick={handleVideo}
           >
-            <MdOutlineFlipCameraIos className="text-2xl" />
+            {video ? (
+              <CiVideoOn className="text-2xl" />
+            ) : (
+              <CiVideoOff className="text-2xl" />
+            )}
           </Button>
-        )}
-        <Button
-          className="p-3 bg-gray-600 rounded-full text-white"
-          size="sm"
-          onClick={handleMute}
-        >
-          {mute ? (
-            <AiOutlineAudioMuted className="text-2xl" />
-          ) : (
-            <CiMicrophoneOn className="text-2xl" />
+          {backCamera && (
+            <Button
+              className="p-3 bg-gray-600 rounded-full text-white"
+              size="sm"
+              onClick={flipCamera}
+            >
+              <MdOutlineFlipCameraIos className="text-2xl" />
+            </Button>
           )}
-        </Button>
+          <Button
+            className="p-3 bg-gray-600 rounded-full text-white"
+            size="sm"
+            onClick={handleMute}
+          >
+            {mute ? (
+              <AiOutlineAudioMuted className="text-2xl" />
+            ) : (
+              <CiMicrophoneOn className="text-2xl" />
+            )}
+          </Button>
+        </div>
       </div>
     </div>
   );
