@@ -11,23 +11,27 @@ import toast from "react-hot-toast";
 
 export default function ChatHeader() {
   const { selectedUser, onlineUsers, currentUser, calling } = useSelector(
-    (state) => state.user
+    (state) => state.user,
   );
   const dispatch = useDispatch();
   const navigate = useNavigate();
   const socket = getSocket();
 
   useEffect(() => {
-    socket.on("error-reciever", (data) => {
+    if (!socket) return;
+
+    const handleReceiverError = (data) => {
       toast.error(data.error);
-      setCalling(false);
-      navigate(window.history.length > 1 ? -1 : "/chat");
-    });
+      dispatch(setCalling(false));
+      navigate("/chat");
+    };
+
+    socket.on("error-reciever", handleReceiverError);
 
     return () => {
-      socket.off("error-reciever");
-    }
-  }, [socket]);
+      socket.off("error-reciever", handleReceiverError);
+    };
+  }, [socket, dispatch, navigate]);
 
   const handleCrossClick = (user) => {
     if (user?.id) {
@@ -40,7 +44,7 @@ export default function ChatHeader() {
       navigate(
         `/tab?tab=group&view=expense&edit=group&id=${
           selectedUser?.id
-        }&flag=${false}&len=1`
+        }&flag=${false}&len=1`,
       );
     }
   };

@@ -21,6 +21,9 @@ export default function Call() {
   const remoteVideo = useRef();
   const pc = useRef();
   const localStream = useRef();
+  const pcReady = useRef(null);
+  const pendingOffer = useRef(null);
+  const pendingRemoteCandidates = useRef([]);
   const location = useLocation();
   const { id1, isCaller } = location.state || {};
   const user = useSelector((state) => state.user);
@@ -36,21 +39,21 @@ export default function Call() {
   const processPendingCandidates = async () => {
     if (!pc.current?.remoteDescription) return;
 
-    const pending = pc.current.pendingCandidates || [];
+    const candidates = [...pendingRemoteCandidates.current];
+    pendingRemoteCandidates.current = [];
 
-    pc.current.pendingCandidates = [];
-
-    for (const item of pending) {
+    for (const candidate of candidates) {
       try {
-        await pc.current.addIceCandidate(new RTCIceCandidate(item.candidate));
+        await pc.current.addIceCandidate(new RTCIceCandidate(candidate));
       } catch (error) {
-        console.error("Error adding pending ICE candidate:", error);
+        console.error("Pending ICE error:", error);
       }
     }
   };
 
   const startStream = async () => {
     try {
+      // 1. Get camera and microphone access
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           echoCancellation: true,
@@ -61,92 +64,172 @@ export default function Call() {
           facingMode: camera ? "environment" : "user",
         },
       });
+
       localStream.current = stream;
-      userVideo.current.srcObject = stream;
+
+      if (userVideo.current) {
+        userVideo.current.srcObject = stream;
+        userVideo.current.play().catch(console.error);
+      }
+
+      // Enable microphone
+      stream.getAudioTracks().forEach((track) => {
+        track.enabled = true;
+      });
 
       if (!stream.getAudioTracks().length) {
-        console.warn("No audio track available.");
-        toast.error("Microphone not detected or permission denied.");
+        toast.error("Microphone not detected.");
       }
-      stream.getAudioTracks().forEach((track) => (track.enabled = true));
 
+      // 2. Detect available cameras
       const devices = await navigator.mediaDevices.enumerateDevices();
-      const videoDevices = devices.filter((d) => d.kind === "videoinput");
-      const hasBackCamera = videoDevices.some(
-        (device) =>
-          device.label.toLowerCase().includes("back") ||
-          device.label.toLowerCase().includes("environment"),
+
+      const videoDevices = devices.filter(
+        (device) => device.kind === "videoinput",
       );
+
+      const hasBackCamera = videoDevices.some((device) => {
+        const label = device.label.toLowerCase();
+
+        return label.includes("back") || label.includes("environment");
+      });
+
       setBackCamera(hasBackCamera);
 
-      pc.current = new RTCPeerConnection({
-        iceServers: [{ urls: "stun:stun.l.google.com:19302" }],
+      // 3. Create peer connection
+      const peerConnection = new RTCPeerConnection({
+        iceServers: [
+          {
+            urls: "stun:stun.l.google.com:19302",
+          },
+        ],
       });
-      pc.current.pendingCandidates = [];
 
+      pc.current = peerConnection;
+
+      // 4. Add local tracks
       stream.getTracks().forEach((track) => {
-        pc.current.addTrack(track, stream);
+        peerConnection.addTrack(track, stream);
       });
 
-      pc.current.onicecandidate = (e) => {
-        if (e.candidate) {
-          socket.emit("ice-candidate", { candidate: e.candidate, id: id1 });
+      // 5. Monitor WebRTC connection
+      peerConnection.onconnectionstatechange = () => {
+        console.log("WebRTC connection state:", peerConnection.connectionState);
+      };
+
+      peerConnection.oniceconnectionstatechange = () => {
+        console.log("ICE connection state:", peerConnection.iceConnectionState);
+      };
+
+      peerConnection.onsignalingstatechange = () => {
+        console.log("Signaling state:", peerConnection.signalingState);
+      };
+
+      // 6. Send ICE candidates to the other user
+      peerConnection.onicecandidate = (event) => {
+        if (event.candidate) {
+          console.log("Sending ICE candidate");
+
+          socket.emit("ice-candidate", {
+            candidate: event.candidate,
+            id: id1,
+          });
         }
       };
 
-      // pc.current.ontrack = (e) => {
-      //   if (e.streams && e.streams[0] && remoteVideo.current) {
-      //     remoteVideo.current.srcObject = e.streams[0];
-      //   }
-      // };
+      // 7. Receive remote audio/video
+      peerConnection.ontrack = async (event) => {
+        console.log("REMOTE TRACK RECEIVED:", event.track.kind);
 
-      pc.current.ontrack = async (event) => {
-        const remoteStream = event.streams[0];
+        const remoteStream = event.streams[0] || new MediaStream([event.track]);
 
-        if (remoteStream && remoteVideo.current) {
+        if (remoteVideo.current) {
           remoteVideo.current.srcObject = remoteStream;
 
           try {
             await remoteVideo.current.play();
           } catch (error) {
-            console.warn("Remote video autoplay was blocked:", error);
+            console.error("Remote playback error:", error);
           }
         }
       };
 
+      // Peer connection is ready
+      pcReady.current = true;
+
+      console.log("Peer connection initialized successfully");
+
+      // 8. Caller creates and sends offer
       if (isCaller) {
-        const offer = await pc.current.createOffer();
-        await pc.current.setLocalDescription(offer);
+        console.log("Creating WebRTC offer...");
+
+        const offer = await peerConnection.createOffer();
+
+        await peerConnection.setLocalDescription(offer);
+
         socket.emit("offer", {
           to: id1,
-          offer: pc.current.localDescription,
+          offer: peerConnection.localDescription,
           callerId: user?.currentUser?._id,
         });
+
+        console.log("Offer sent successfully");
+      }
+
+      // 9. Process offer if receiver received it early
+      if (pendingOffer.current && !isCaller) {
+        console.log("Processing previously received offer");
+
+        const offer = pendingOffer.current;
+        pendingOffer.current = null;
+
+        await processOffer(offer);
+      }
+
+      // 10. Process ICE candidates received early
+      if (peerConnection.remoteDescription) {
+        const pendingCandidates = pendingRemoteCandidates.current;
+
+        pendingRemoteCandidates.current = [];
+
+        for (const candidate of pendingCandidates) {
+          try {
+            await peerConnection.addIceCandidate(
+              new RTCIceCandidate(candidate),
+            );
+          } catch (error) {
+            console.error("Error adding pending ICE candidate:", error);
+          }
+        }
       }
     } catch (error) {
+      console.error("Error starting video call:", error);
+
       toast.error(`Failed to access camera/microphone: ${error.message}`);
-      if (isCaller) {
-        socket.emit("error-caller", {
+
+      if (socket) {
+        socket.emit(isCaller ? "error-caller" : "error-reciever", {
           to: id1,
-          error: "Failed to access camera/microphone of other caller",
-        });
-      } else {
-        socket.emit("error-reciever", {
-          to: id1,
-          error: "Failed to access camera/microphone of reciever",
+          error: "Failed to access camera/microphone",
         });
       }
-      console.error("Error in accessing media devices:", error);
+
       if (localStream.current) {
-        localStream.current.getTracks().forEach((track) => track.stop());
+        localStream.current.getTracks().forEach((track) => {
+          track.stop();
+        });
+
+        localStream.current = null;
       }
-      pc?.current?.close();
-      socket.off("offer", handleOffer);
-      socket.off("answer", handleAnswer);
-      socket.off("ice-candidate", handleRemoteIce);
-      socket.off("end-call", handleCallEnd);
-      socket.off("error-caller", handleCallerError);
-      navigate(window.history.length > 1 ? -1 : "/chat");
+
+      pcReady.current = false;
+
+      if (pc.current) {
+        pc.current.close();
+        pc.current = null;
+      }
+
+      navigate("/chat");
     }
   };
 
@@ -277,56 +360,89 @@ export default function Call() {
   };
 
   const handleOffer = async (offer) => {
+    if (!pc.current) {
+      console.log("Peer connection not ready. Saving offer.");
+      pendingOffer.current = offer;
+      return;
+    }
+
+    await processOffer(offer);
+  };
+
+  const processOffer = async (offer) => {
     try {
-      await pc.current.setRemoteDescription(
-        new RTCSessionDescription(offer?.offer),
-      );
-      if (pc.current?.pendingCandidates?.length) {
-        for (const candidate of pc.current.pendingCandidates) {
-          try {
-            await pc.current.addIceCandidate(candidate.candidate);
-          } catch (error) {
-            console.error("Error adding pending candidate:", error);
-          }
-        }
-        pc.current.pendingCandidates = [];
+      if (!pc.current) {
+        pendingOffer.current = offer;
+        return;
       }
+
+      await pc.current.setRemoteDescription(
+        new RTCSessionDescription(offer.offer),
+      );
+
+      // Process candidates received before the offer
+      const pendingCandidates = pendingRemoteCandidates.current;
+
+      pendingRemoteCandidates.current = [];
+
+      for (const candidate of pendingCandidates) {
+        try {
+          await pc.current.addIceCandidate(new RTCIceCandidate(candidate));
+        } catch (error) {
+          console.error("Error adding pending ICE:", error);
+        }
+      }
+
       const answer = await pc.current.createAnswer();
+
       await pc.current.setLocalDescription(answer);
+
       socket.emit("answer", {
-        to: offer?.from,
+        to: offer.from,
         id: user?.currentUser?._id,
         answer: pc.current.localDescription,
       });
-    } catch (err) {
-      console.error("Failed to handle offer:", err);
+
+      console.log("Answer sent successfully");
+    } catch (error) {
+      console.error("Error processing offer:", error);
     }
   };
 
-  const handleAnswer = async (answer) => {
+  const handleAnswer = async (data) => {
     try {
+      if (!pc.current) {
+        console.error("Peer connection not initialized");
+        return;
+      }
+
       await pc.current.setRemoteDescription(
-        new RTCSessionDescription(answer.answer),
+        new RTCSessionDescription(data.answer),
       );
 
       await processPendingCandidates();
+
+      console.log("Remote answer successfully applied");
     } catch (error) {
       console.error("Error handling answer:", error);
     }
   };
 
-  const handleRemoteIce = async (candidate) => {
-    if (candidate?.candidate) {
-      if (pc.current.remoteDescription) {
-        try {
-          await pc.current.addIceCandidate(candidate.candidate);
-        } catch (e) {
-          console.error("Error adding received ICE candidate:", e);
-        }
-      } else {
-        console.warn("Remote description not set. Storing candidate.");
-        pc.current.pendingCandidates.push(candidate);
-      }
+  const handleRemoteIce = async (data) => {
+    if (!data?.candidate) return;
+
+    if (!pc.current || !pc.current.remoteDescription) {
+      pendingRemoteCandidates.current.push(data.candidate);
+      console.log("ICE candidate stored for later");
+      return;
+    }
+
+    try {
+      await pc.current.addIceCandidate(new RTCIceCandidate(data.candidate));
+
+      console.log("Remote ICE candidate added");
+    } catch (error) {
+      console.error("Error adding remote ICE candidate:", error);
     }
   };
 

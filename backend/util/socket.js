@@ -125,11 +125,18 @@ io.on("connection", (socket) => {
   });
 
   socket.on("ice-candidate", (data) => {
+    console.log("ICE candidate received from frontend:", data.id);
+
     const targetSocketId = userSocketMap[data.id];
+
+    console.log("ICE target socket:", targetSocketId);
+
     if (targetSocketId) {
       io.to(targetSocketId).emit("ice-candidate", {
         candidate: data.candidate,
       });
+    } else {
+      console.log("Target user is not connected");
     }
   });
 
