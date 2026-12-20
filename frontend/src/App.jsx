@@ -45,7 +45,7 @@ function App() {
           <Route path="/chat" element={<Chat />} />
           <Route path="/call" element={<Call />} />
         </Route>
-
+ 
         {!user?.isAuthenticated && (
           <Route path="/signup" element={<Signup />} />
         )}
