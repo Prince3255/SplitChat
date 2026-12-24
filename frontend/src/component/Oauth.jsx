@@ -41,7 +41,7 @@ export default function Oauth() {
 
       if (data.success) {
         toast.success(data.message)
-        navigate('/tab')
+        navigate('/tab', { replace: true })
       }
     } catch (error) {
       console.log("error", error)

@@ -183,7 +183,7 @@ export default function Login() {
       }
       toast.success("Logged in successfull");
       if (data.success) {
-        navigate("/tab");
+        navigate("/tab", { replace: true });
       }
     } catch (error) {
       setError(error.message);
